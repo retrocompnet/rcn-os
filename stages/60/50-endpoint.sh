@@ -120,6 +120,11 @@ TLS_CERT=""
 TLS_KEY=""
 TLS_SERVER_NAME=""
 
+# A/B rootfs boot confirmation via native 64-bit uboot.dat reset after the
+# endpoint daemon finishes startup checks and binds its HTTP listener:
+CONFIRM_BOOT="true"
+UBOOT_DAT="/uboot/uboot.dat"
+
 # Additional command-line flags passed verbatim to /usr/bin/endpoint:
 EXTRA_ARGS=""
 EOF

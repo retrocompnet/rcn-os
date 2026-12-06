@@ -47,6 +47,12 @@ fi
 if [ -n "${TLS_SERVER_NAME:-}" ]; then
 	command_args="${command_args} --tls-server-name ${TLS_SERVER_NAME}"
 fi
+if [ "${CONFIRM_BOOT:-false}" = "true" ]; then
+	command_args="${command_args} --confirm-boot"
+fi
+if [ -n "${UBOOT_DAT:-}" ]; then
+	command_args="${command_args} --uboot-dat ${UBOOT_DAT}"
+fi
 if [ -n "${EXTRA_ARGS:-}" ]; then
 	command_args="${command_args} ${EXTRA_ARGS}"
 fi
