@@ -23,8 +23,17 @@ fi
 if [ -n "${WG_LISTEN_PORT:-}" ]; then
 	command_args="${command_args} --wg-listen-port ${WG_LISTEN_PORT}"
 fi
+if [ -n "${WG_SYNC_DEBOUNCE:-}" ]; then
+	command_args="${command_args} --wg-sync-debounce ${WG_SYNC_DEBOUNCE}"
+fi
 if [ -n "${DNS_LISTEN:-}" ]; then
 	command_args="${command_args} --dns-listen ${DNS_LISTEN}"
+fi
+if [ -n "${DNS_DOMAIN:-}" ]; then
+	command_args="${command_args} --dns-domain ${DNS_DOMAIN}"
+fi
+if [ -n "${UPSTREAM_DNS:-}" ]; then
+	command_args="${command_args} --upstream-dns ${UPSTREAM_DNS}"
 fi
 if [ -n "${TLS_CA:-}" ]; then
 	command_args="${command_args} --tls-ca ${TLS_CA}"
@@ -34,6 +43,9 @@ if [ -n "${TLS_CERT:-}" ]; then
 fi
 if [ -n "${TLS_KEY:-}" ]; then
 	command_args="${command_args} --tls-key ${TLS_KEY}"
+fi
+if [ -n "${TLS_SERVER_NAME:-}" ]; then
+	command_args="${command_args} --tls-server-name ${TLS_SERVER_NAME}"
 fi
 if [ -n "${EXTRA_ARGS:-}" ]; then
 	command_args="${command_args} ${EXTRA_ARGS}"
@@ -45,9 +57,9 @@ output_log="/var/log/endpoint.log"
 error_log="/var/log/endpoint.log"
 
 depend() {
-	use logger dns
+	use logger dns chronyd avahi-daemon
 	need net
-	after firewall nftables wireguard
+	after firewall nftables chronyd
 }
 
 start_pre() {

@@ -1,36 +1,47 @@
 # RCN OS
 
-This is the operating system build scripts to create a Raspberry Pi
-operating system image based upon Alpine using the
+This directory contains the operating system build scripts to create a
+Raspberry Pi (`aarch64`) operating system image based on Alpine Linux
+(`v3.24`) using the
 [raspi-alpine builder](https://gitlab.com/raspi-alpine/builder)
-docker image.
+container image (`ghcr.io/raspi-alpine/builder`).
 
-To run these scripts locally, you really need to have docker
-installed, not podman. There are specifics relating to the `aarch64`
-target that requires running `aarch64` binaries, and attempting to do
-so in podman will unfortunately result in errors.
+Both rootless **Podman** and **Docker** are supported on Linux hosts with
+`qemu-aarch64` `binfmt_misc` registered (with `F` / fix-binary flag for
+rootless containers).
 
 ## Building Locally
 
-1. Cross-compile the `endpoint` daemon for `linux/arm64` and place the
-   binary at `rcn-os/endpoint` (mounted into the builder container as
-   `/input/endpoint`):
+From inside the `retrocompnet` monorepo, build everything in one command:
 
-   ```sh
-   cd ../endpoint
-   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../rcn-os/endpoint .
-   ```
+```sh
+cd rcn-os
+./build_image.sh
+```
 
-2. On an Alpine Linux host (or any Docker host with `aarch64` QEMU
-   `binfmt_misc` registered), build the Raspberry Pi OS image:
+`build_image.sh` automatically:
 
-   ```sh
-   cd ../rcn-os
-   ./build_image.sh
-   ```
+1. Detects `podman` or `docker` (override with `CONTAINER_RT=podman` or
+   `CONTAINER_RT=docker`).
+2. Cross-compiles `//endpoint:endpoint` for `linux/arm64` via
+   `bazelisk build --platforms=@rules_go//go/toolchain:linux_arm64 //endpoint:endpoint`,
+   stages the static `aarch64` ELF binary at `rcn-os/endpoint` (gitignored),
+   and verifies it with `file`.
+3. Invokes `ghcr.io/raspi-alpine/builder` with `rcn_os.env`, producing
+   `rcn_os.img.gz`, `rcn_os_update.img.gz`, and their `.sha256` checksums
+   in `rcn-os/`.
 
-   This produces `rcn_os.img.gz` and `rcn_os_update.img.gz` (plus `.sha256`
-   checksums) in the current directory.
+### Optional Build Inputs & Overrides
+
+- **Pinned coordination authority key**: place `coord-v1.pub.json` in
+  `rcn-os/` before running `./build_image.sh` to bake it into the
+  immutable rootfs at `/etc/rcn/coord-v1.pub.json` and wire
+  `COORD_PUB_FILE` in `/etc/conf.d/endpoint`.
+- **Pre-staged binary**: set `SKIP_ENDPOINT_BUILD=1` to use an already
+  staged `rcn-os/endpoint` without invoking Bazel.
+- **Image-only smoke test**: set `ALLOW_MISSING_ENDPOINT=1` to permit
+  building an image without `rcn-os/endpoint` (by default, the build fails
+  hard if `/input/endpoint` is missing).
 
 ### Stage 60 Provisioning
 
@@ -38,12 +49,22 @@ The image build runs the scripts in `stages/60/` in order:
 
 - `00-user.sh`: creates the `user` account and moves `/data/user` onto the
   persistent data partition.
+- `02-hardware.sh`: configures Raspberry Pi UART console and `ftdi_sio`.
+- `20-chrony.sh`: installs `chrony` and `ca-certificates`, replaces BusyBox
+  `ntpd` with `chronyd`, and configures `makestep 1.0 -1` with
+  `driftfile /run/chrony.drift` for RTC-less Raspberry Pis on an immutable
+  rootfs.
 - `30-avahi.sh`: installs and enables `avahi-daemon` with hostname `rcn`.
-- `40-wireguard.sh`: installs `wireguard-tools`, loads the `wireguard` kernel
-  module, and declares the `wg0` interface.
-- `50-endpoint.sh`: installs `nftables`, copies `/input/endpoint` to
-  `/usr/bin/endpoint`, installs `/etc/init.d/endpoint` from `init.sh`, and
-  enables both `nftables` and `endpoint` OpenRC services.
+- `40-wireguard.sh`: installs `wireguard-tools`, loads the `wireguard`
+  kernel module, appends the `wg0` manual stanza to `/etc/network/interfaces`
+  (preserving `lo` and `eth0` DHCP under `OVERLAY=true`), and enables
+  `net.ipv4.ip_forward = 1` in `/etc/sysctl.d/99-rcn-forward.conf`.
+- `50-endpoint.sh`: installs `nftables`, ships the RCN `/etc/nftables.nft`
+  firewall policy (allowing HTTP `:80`, WireGuard `:51820`, PQ PSK `:51821`,
+  mDNS `:5353`, DNS `:53`, and `wg0 <-> eth0` forwarding), installs
+  `/usr/bin/endpoint`, optional `/etc/rcn/coord-v1.pub.json`,
+  `/etc/init.d/endpoint`, and `/etc/conf.d/endpoint`, and enables both
+  `nftables` and `endpoint` OpenRC services.
 - `60-tmpfs-logs.sh`: mounts `/var/log` on a 32 MiB `tmpfs` in `/etc/fstab`
   to avoid SD card wear on the immutable rootfs.
 - `90-dropbear.sh` / `99-clean.sh`: removes `dropbear` and cleans the APK

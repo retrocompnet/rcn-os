@@ -8,10 +8,21 @@ chroot_exec apk add nftables
 if [ -f "${INPUT_DIR}/endpoint" ]; then
 	cp "${INPUT_DIR}/endpoint" "${ROOTFS_PATH}/usr/bin/endpoint"
 	chmod 0755 "${ROOTFS_PATH}/usr/bin/endpoint"
+elif [ "${ALLOW_MISSING_ENDPOINT:-0}" = "1" ]; then
+	echo "WARNING: Pre-built aarch64 endpoint binary not found at ${INPUT_DIR}/endpoint (ALLOW_MISSING_ENDPOINT=1)." >&2
 else
-	echo "WARNING: Pre-built aarch64 endpoint binary not found at ${INPUT_DIR}/endpoint." >&2
-	echo "         Cross-compile endpoint for linux/arm64 (CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o rcn-os/endpoint ./endpoint)" >&2
-	echo "         and place it at rcn-os/endpoint before running build_image.sh." >&2
+	echo "ERROR: Pre-built aarch64 endpoint binary not found at ${INPUT_DIR}/endpoint." >&2
+	echo "       Cross-compile //endpoint:endpoint for linux/arm64 (or run ./build_image.sh from the monorepo," >&2
+	echo "       or set ALLOW_MISSING_ENDPOINT=1 to override)." >&2
+	exit 1
+fi
+
+COORD_PUB_DEFAULT=""
+if [ -f "${INPUT_DIR}/coord-v1.pub.json" ]; then
+	mkdir -p "${ROOTFS_PATH}/etc/rcn"
+	cp "${INPUT_DIR}/coord-v1.pub.json" "${ROOTFS_PATH}/etc/rcn/coord-v1.pub.json"
+	chmod 0644 "${ROOTFS_PATH}/etc/rcn/coord-v1.pub.json"
+	COORD_PUB_DEFAULT="/etc/rcn/coord-v1.pub.json"
 fi
 
 if [ -f "${INPUT_DIR}/init.sh" ]; then
@@ -22,15 +33,65 @@ else
 	exit 1
 fi
 
+cat >"${ROOTFS_PATH}/etc/nftables.nft" <<'EOF'
+#!/usr/sbin/nft -f
+
+table inet filter
+flush table inet filter
+
+table inet filter {
+	chain input {
+		type filter hook input priority 0; policy drop;
+
+		iifname "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+
+		ip protocol icmp accept
+		ip6 nexthdr icmpv6 accept
+
+		# Local OOBE web UI and OpenMetrics (/metrics)
+		tcp dport 80 accept
+
+		# WireGuard overlay and ML-KEM-1024 PQ PSK daemon
+		udp dport 51820 accept
+		udp dport 51821 accept
+
+		# Avahi mDNS (rcn.local)
+		udp dport 5353 accept
+
+		# Local RCN authoritative/forwarding DNS
+		udp dport 53 accept
+		tcp dport 53 accept
+	}
+
+	chain forward {
+		type filter hook forward priority 0; policy drop;
+
+		ct state established,related accept
+		ct state invalid drop
+
+		# Permit 1:1 rcn_nat forwarding between WireGuard (wg0) and retro LAN (eth0)
+		iifname "wg0" oifname "eth0" accept
+		iifname "eth0" oifname "wg0" accept
+	}
+
+	chain output {
+		type filter hook output priority 0; policy accept;
+	}
+}
+EOF
+chmod 0644 "${ROOTFS_PATH}/etc/nftables.nft"
+
 mkdir -p "${ROOTFS_PATH}/etc/conf.d"
-cat >"${ROOTFS_PATH}/etc/conf.d/endpoint" <<'EOF'
+cat >"${ROOTFS_PATH}/etc/conf.d/endpoint" <<EOF
 # RCN Endpoint OpenRC configuration (/etc/conf.d/endpoint)
 #
 # Coordination server gRPC address and pinned authority public key JSON:
 # COORD_ADDR="coord.retrocomp.network:443"
-# COORD_PUB_FILE="/data/user/coord-pub.json"
+# COORD_PUB_FILE="/etc/rcn/coord-v1.pub.json"
 COORD_ADDR=""
-COORD_PUB_FILE=""
+COORD_PUB_FILE="${COORD_PUB_DEFAULT}"
 
 # Optional STUN and blind relay UDP servers for NAT traversal:
 # STUN_ADDR="stun.retrocomp.network:3478"
@@ -38,19 +99,26 @@ COORD_PUB_FILE=""
 STUN_ADDR=""
 RELAY_ADDR=""
 
-# Fixed local WireGuard UDP listen port (matches wg0 ListenPort):
+# Fixed local WireGuard UDP listen port (matches wg0 ListenPort) and optional
+# syncconf debounce duration (e.g. "1s"):
 WG_LISTEN_PORT="51820"
+WG_SYNC_DEBOUNCE=""
 
-# Optional local authoritative/forwarding DNS listener (e.g. ":53"):
+# Optional local authoritative/forwarding DNS listener (e.g. ":53"),
+# authoritative domain, and upstream RCN DNS server:
 DNS_LISTEN=""
+DNS_DOMAIN=""
+UPSTREAM_DNS=""
 
-# Optional TLS 1.3 / mTLS certificates for the coordination gRPC channel:
+# Optional TLS 1.3 / mTLS certificates and SNI override for coordination gRPC:
 # TLS_CA="/data/user/ca.pem"
 # TLS_CERT="/data/user/node.pem"
 # TLS_KEY="/data/user/node.key"
+# TLS_SERVER_NAME="coord.retrocomp.network"
 TLS_CA=""
 TLS_CERT=""
 TLS_KEY=""
+TLS_SERVER_NAME=""
 
 # Additional command-line flags passed verbatim to /usr/bin/endpoint:
 EXTRA_ARGS=""
