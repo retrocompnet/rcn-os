@@ -22,5 +22,40 @@ else
 	exit 1
 fi
 
+mkdir -p "${ROOTFS_PATH}/etc/conf.d"
+cat >"${ROOTFS_PATH}/etc/conf.d/endpoint" <<'EOF'
+# RCN Endpoint OpenRC configuration (/etc/conf.d/endpoint)
+#
+# Coordination server gRPC address and pinned authority public key JSON:
+# COORD_ADDR="coord.retrocomp.network:443"
+# COORD_PUB_FILE="/data/user/coord-pub.json"
+COORD_ADDR=""
+COORD_PUB_FILE=""
+
+# Optional STUN and blind relay UDP servers for NAT traversal:
+# STUN_ADDR="stun.retrocomp.network:3478"
+# RELAY_ADDR="relay.retrocomp.network:51822"
+STUN_ADDR=""
+RELAY_ADDR=""
+
+# Fixed local WireGuard UDP listen port (matches wg0 ListenPort):
+WG_LISTEN_PORT="51820"
+
+# Optional local authoritative/forwarding DNS listener (e.g. ":53"):
+DNS_LISTEN=""
+
+# Optional TLS 1.3 / mTLS certificates for the coordination gRPC channel:
+# TLS_CA="/data/user/ca.pem"
+# TLS_CERT="/data/user/node.pem"
+# TLS_KEY="/data/user/node.key"
+TLS_CA=""
+TLS_CERT=""
+TLS_KEY=""
+
+# Additional command-line flags passed verbatim to /usr/bin/endpoint:
+EXTRA_ARGS=""
+EOF
+chmod 0644 "${ROOTFS_PATH}/etc/conf.d/endpoint"
+
 chroot_exec rc-update add nftables default
 chroot_exec rc-update add endpoint default

@@ -6,7 +6,39 @@ name="RCN Endpoint"
 description="Retrocomp Network endpoint daemon and management UI"
 
 command="/usr/bin/endpoint"
-command_args="--data-path /data/user --listen :80 --wg-iface wg0 --lan-iface eth0"
+command_args="--data-path ${DATA_PATH:-/data/user} --listen ${LISTEN:-:80} --wg-iface ${WG_IFACE:-wg0} --lan-iface ${LAN_IFACE:-eth0}"
+
+if [ -n "${COORD_ADDR:-}" ]; then
+	command_args="${command_args} --coord-addr ${COORD_ADDR}"
+fi
+if [ -n "${COORD_PUB_FILE:-}" ]; then
+	command_args="${command_args} --coord-pub-file ${COORD_PUB_FILE}"
+fi
+if [ -n "${STUN_ADDR:-}" ]; then
+	command_args="${command_args} --stun-addr ${STUN_ADDR}"
+fi
+if [ -n "${RELAY_ADDR:-}" ]; then
+	command_args="${command_args} --relay-addr ${RELAY_ADDR}"
+fi
+if [ -n "${WG_LISTEN_PORT:-}" ]; then
+	command_args="${command_args} --wg-listen-port ${WG_LISTEN_PORT}"
+fi
+if [ -n "${DNS_LISTEN:-}" ]; then
+	command_args="${command_args} --dns-listen ${DNS_LISTEN}"
+fi
+if [ -n "${TLS_CA:-}" ]; then
+	command_args="${command_args} --tls-ca ${TLS_CA}"
+fi
+if [ -n "${TLS_CERT:-}" ]; then
+	command_args="${command_args} --tls-cert ${TLS_CERT}"
+fi
+if [ -n "${TLS_KEY:-}" ]; then
+	command_args="${command_args} --tls-key ${TLS_KEY}"
+fi
+if [ -n "${EXTRA_ARGS:-}" ]; then
+	command_args="${command_args} ${EXTRA_ARGS}"
+fi
+
 command_background=true
 pidfile="/run/${RC_SVCNAME}.pid"
 output_log="/var/log/endpoint.log"
