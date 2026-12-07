@@ -10,9 +10,9 @@ command_args="--data-path ${DATA_PATH:-/data/user} --listen ${LISTEN:-:80} --wg-
 
 if [ -n "${COORD_ADDR:-}" ]; then
 	command_args="${command_args} --coord-addr ${COORD_ADDR}"
-fi
-if [ -n "${COORD_PUB_FILE:-}" ]; then
-	command_args="${command_args} --coord-pub-file ${COORD_PUB_FILE}"
+	if [ -n "${COORD_PUB_FILE:-}" ]; then
+		command_args="${command_args} --coord-pub-file ${COORD_PUB_FILE}"
+	fi
 fi
 if [ -n "${STUN_ADDR:-}" ]; then
 	command_args="${command_args} --stun-addr ${STUN_ADDR}"
@@ -53,8 +53,12 @@ fi
 if [ -n "${UBOOT_DAT:-}" ]; then
 	command_args="${command_args} --uboot-dat ${UBOOT_DAT}"
 fi
-if [ -n "${OTA_PUB_FILE:-}" ]; then
-	command_args="${command_args} --ota-pub-file ${OTA_PUB_FILE}"
+EFFECTIVE_OTA_PUB_FILE="${OTA_PUB_FILE:-}"
+if [ -z "${EFFECTIVE_OTA_PUB_FILE}" ] && [ -z "${COORD_ADDR:-}" ] && [ -n "${COORD_PUB_FILE:-}" ]; then
+	EFFECTIVE_OTA_PUB_FILE="${COORD_PUB_FILE}"
+fi
+if [ -n "${EFFECTIVE_OTA_PUB_FILE}" ]; then
+	command_args="${command_args} --ota-pub-file ${EFFECTIVE_OTA_PUB_FILE}"
 fi
 if [ -n "${OTA_OS_VERSION_FILE:-}" ]; then
 	command_args="${command_args} --ota-os-version-file ${OTA_OS_VERSION_FILE}"

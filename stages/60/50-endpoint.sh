@@ -54,7 +54,8 @@ table inet filter {
 		ip protocol icmp accept
 		ip6 nexthdr icmpv6 accept
 
-		# Local OOBE web UI and OpenMetrics (/metrics)
+		# Local OOBE web UI (LAN) and read-only OpenMetrics (/metrics) / health (/api/v1/health);
+		# overlay clients on wg0 are restricted to GET/HEAD /metrics and /api/v1/health by endpoint.
 		tcp dport 80 accept
 
 		# WireGuard overlay and ML-KEM-1024 PQ PSK daemon
