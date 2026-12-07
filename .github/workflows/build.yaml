@@ -21,6 +21,11 @@ on:
         type: string
         required: false
         default: ''
+      coord_pub_sha256:
+        description: 'Optional expected SHA-256 hex digest for coord_pub_url (falls back to vars.COORD_PUB_SHA256)'
+        type: string
+        required: false
+        default: ''
       endpoint_url:
         description: 'Optional advanced override URL to a pre-built linux/arm64 endpoint binary (skips Bazel build)'
         type: string
@@ -62,8 +67,14 @@ jobs:
             exit 0
           fi
 
+          LC_ALL=C
           if [ "${IS_TAG}" = "1" ]; then
             TAG="${REF_NAME}"
+            if [[ "${TAG}" == *$'\n'* ]] || [[ "${TAG}" == *..* ]] || \
+               [[ "${TAG}" == -* ]] || [[ ! "${TAG}" =~ ^[A-Za-z0-9._/@+-]{1,256}$ ]]; then
+              echo "ERROR: Invalid tag ref '${TAG}'" >&2
+              exit 1
+            fi
             if ! git ls-remote --exit-code --tags \
               https://github.com/retrocompnet/retrocompnet.git \
               "refs/tags/${TAG}" >/dev/null; then
@@ -76,6 +87,12 @@ jobs:
             MONOREPO_REF="refs/tags/${TAG}"
           else
             MONOREPO_REF="${INPUT_MONOREPO_REF:-main}"
+          fi
+
+          if [[ "${MONOREPO_REF}" == *$'\n'* ]] || [[ "${MONOREPO_REF}" == *..* ]] || \
+             [[ "${MONOREPO_REF}" == -* ]] || [[ ! "${MONOREPO_REF}" =~ ^[A-Za-z0-9._/@+-]{1,256}$ ]]; then
+            echo "ERROR: Invalid monorepo_ref '${MONOREPO_REF}'" >&2
+            exit 1
           fi
 
           echo "Resolved retrocompnet/retrocompnet ref: ${MONOREPO_REF}"
@@ -131,6 +148,7 @@ jobs:
         with:
           path: monorepo/rcn-os
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Record build provenance
         id: provenance
@@ -181,12 +199,9 @@ jobs:
           elif command -v bazel >/dev/null 2>&1; then
             echo "Using preinstalled bazel: $(command -v bazel)"
           else
-            mkdir -p "${HOME}/.local/bin"
-            curl -fsSL --retry 3 --retry-delay 2 \
-              -o "${HOME}/.local/bin/bazelisk" \
-              "https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64"
-            chmod 0755 "${HOME}/.local/bin/bazelisk"
-            echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+            echo "ERROR: Neither preinstalled bazelisk nor bazel was found in PATH." >&2
+            echo "Refusing to download an unverified binary into a release build job; use a runner image with bazelisk/bazel preinstalled." >&2
+            exit 1
           fi
           if [ ! -f monorepo/.bazelversion ]; then
             echo "USE_BAZEL_VERSION=9.3.3" >> "${GITHUB_ENV}"
@@ -216,8 +231,8 @@ jobs:
           else
             RCN_OS_VERSION="$(git describe --tags --always --dirty)"
           fi
-          if [ "$(printf '%s\n' "${RCN_OS_VERSION}" | wc -l)" -ne 1 ] || \
-             ! printf '%s\n' "${RCN_OS_VERSION}" | LC_ALL=C grep -Eq '^[!-~]{1,128}$'; then
+          LC_ALL=C
+          if [[ "${RCN_OS_VERSION}" == *$'\n'* ]] || [[ ! "${RCN_OS_VERSION}" =~ ^[A-Za-z0-9._+-]{1,128}$ ]]; then
             echo "ERROR: Invalid RCN_OS_VERSION '${RCN_OS_VERSION}'" >&2
             exit 1
           fi
@@ -227,21 +242,38 @@ jobs:
         working-directory: monorepo/rcn-os
         env:
           COORD_PUB_URL: ${{ inputs.coord_pub_url || vars.COORD_PUB_URL }}
+          COORD_PUB_SHA256: ${{ inputs.coord_pub_sha256 || vars.COORD_PUB_SHA256 }}
           ENDPOINT_URL: ${{ inputs.endpoint_url }}
           ENDPOINT_SHA256: ${{ inputs.endpoint_sha256 }}
         run: |
+          LC_ALL=C
           if [ -n "${COORD_PUB_URL}" ]; then
-            curl -fsSL --retry 3 --retry-delay 2 -o coord-v1.pub.json "${COORD_PUB_URL}"
+            if [ -z "${COORD_PUB_SHA256}" ]; then
+              echo "ERROR: COORD_PUB_SHA256 is required whenever COORD_PUB_URL is set." >&2
+              exit 1
+            fi
+            if [[ "${COORD_PUB_SHA256}" == *$'\n'* ]] || [[ ! "${COORD_PUB_SHA256}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "ERROR: Invalid COORD_PUB_SHA256 (must be a single 64-character hex SHA-256 digest)." >&2
+              exit 1
+            fi
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o coord-v1.pub.json -- "${COORD_PUB_URL}"
+            printf '%s  coord-v1.pub.json\n' "${COORD_PUB_SHA256}" | sha256sum -c -
             chmod 0644 coord-v1.pub.json
             python3 -m json.tool coord-v1.pub.json >/dev/null
           fi
           if [ -n "${ENDPOINT_URL}" ]; then
-            curl -fsSL --retry 3 --retry-delay 2 -o endpoint "${ENDPOINT_URL}"
+            if [ -z "${ENDPOINT_SHA256}" ]; then
+              echo "ERROR: ENDPOINT_SHA256 is required whenever ENDPOINT_URL is set." >&2
+              exit 1
+            fi
+            if [[ "${ENDPOINT_SHA256}" == *$'\n'* ]] || [[ ! "${ENDPOINT_SHA256}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "ERROR: Invalid ENDPOINT_SHA256 (must be a single 64-character hex SHA-256 digest)." >&2
+              exit 1
+            fi
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o endpoint -- "${ENDPOINT_URL}"
+            printf '%s  endpoint\n' "${ENDPOINT_SHA256}" | sha256sum -c -
             chmod 0755 endpoint
             file endpoint
-            if [ -n "${ENDPOINT_SHA256}" ]; then
-              printf '%s  endpoint\n' "${ENDPOINT_SHA256}" | sha256sum -c -
-            fi
           fi
 
       - name: Build RCN OS image

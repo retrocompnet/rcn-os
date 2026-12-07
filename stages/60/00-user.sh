@@ -27,3 +27,7 @@ fi
 # Move user data to datafs
 cp -a "$ROOTFS_PATH"/data/user "$DATAFS_PATH"/
 rm -rf "$ROOTFS_PATH"/data/user
+
+# Provision a root-only data directory for the endpoint daemon so unprivileged
+# 'user' cannot tamper with or symlink-attack endpoint state on /data.
+install -d -o 0 -g 0 -m 0700 "${DATAFS_PATH}/rcn"

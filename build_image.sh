@@ -76,8 +76,8 @@ if [ -z "${RCN_OS_VERSION:-}" ]; then
 	RCN_OS_VERSION="dev"
 fi
 if [ "$(printf '%s\n' "${RCN_OS_VERSION}" | wc -l)" -ne 1 ] || \
-	! printf '%s\n' "${RCN_OS_VERSION}" | LC_ALL=C grep -Eq '^[!-~]{1,128}$'; then
-	echo "ERROR: Invalid RCN_OS_VERSION '${RCN_OS_VERSION}': must be 1-128 printable non-space ASCII characters on a single line." >&2
+	! printf '%s\n' "${RCN_OS_VERSION}" | LC_ALL=C grep -Eq '^[A-Za-z0-9._+-]{1,128}$'; then
+	echo "ERROR: Invalid RCN_OS_VERSION '${RCN_OS_VERSION}': must be 1-128 characters matching [A-Za-z0-9._+-] on a single line." >&2
 	exit 1
 fi
 

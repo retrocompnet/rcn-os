@@ -75,6 +75,46 @@ start() {
 		fi
 	fi
 
+	# Ensure /etc/rcn/version always matches the immutable rootfs version
+	# (/usr/lib/rcn/version) so a stale /data/etc/rcn/version from an earlier
+	# OS release cannot shadow OTA version checks.
+	if [ -f /usr/lib/rcn/version ]; then
+		if [ -L /etc/rcn/version ] || [ ! -f /etc/rcn/version ] || ! cmp -s /usr/lib/rcn/version /etc/rcn/version; then
+			mkdir -p /etc/rcn
+			rm -f /etc/rcn/version
+			if cp /usr/lib/rcn/version /etc/rcn/version; then
+				chmod 0644 /etc/rcn/version
+			else
+				ewarn "Unable to repair /etc/rcn/version"
+			fi
+		fi
+	fi
+
+	# Ensure root-only /data/rcn exists and perform a safe one-time migration
+	# of legacy /data/user/endpoint.db (regular non-symlink file only) so the
+	# unprivileged 'user' account cannot symlink-attack root endpoint state.
+	if [ ! -L /data/rcn ]; then
+		mkdir -p /data/rcn
+		chown 0:0 /data/rcn
+		chmod 0700 /data/rcn
+	fi
+	if [ -d /data/rcn ] && [ ! -L /data/rcn ] && \
+	   [ -d /data/user ] && [ ! -L /data/user ] && \
+	   [ -f /data/user/endpoint.db ] && [ ! -L /data/user/endpoint.db ] && \
+	   [ ! -e /data/rcn/endpoint.db ] && [ ! -L /data/rcn/endpoint.db ]; then
+		(
+			umask 077
+			if cp -- /data/user/endpoint.db /data/rcn/endpoint.db.migrating; then
+				chown 0:0 /data/rcn/endpoint.db.migrating
+				chmod 0600 /data/rcn/endpoint.db.migrating
+				mv /data/rcn/endpoint.db.migrating /data/rcn/endpoint.db
+			else
+				rm -f /data/rcn/endpoint.db.migrating
+				ewarn "Unable to migrate /data/user/endpoint.db to /data/rcn/endpoint.db"
+			fi
+		)
+	fi
+
 	eend 0
 }
 EOF

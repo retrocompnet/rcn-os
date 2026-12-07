@@ -17,10 +17,12 @@ else
 	exit 1
 fi
 
-mkdir -p "${ROOTFS_PATH}/etc/rcn"
+mkdir -p "${ROOTFS_PATH}/etc/rcn" "${ROOTFS_PATH}/usr/lib/rcn"
 OS_VERSION="${RCN_OS_VERSION:-dev}"
 printf '%s\n' "${OS_VERSION}" >"${ROOTFS_PATH}/etc/rcn/version"
 chmod 0644 "${ROOTFS_PATH}/etc/rcn/version"
+printf '%s\n' "${OS_VERSION}" >"${ROOTFS_PATH}/usr/lib/rcn/version"
+chmod 0644 "${ROOTFS_PATH}/usr/lib/rcn/version"
 
 COORD_PUB_DEFAULT=""
 if [ -f "${INPUT_DIR}/coord-v1.pub.json" ]; then
@@ -55,19 +57,21 @@ table inet filter {
 		ip6 nexthdr icmpv6 accept
 
 		# Local OOBE web UI (LAN) and read-only OpenMetrics (/metrics) / health (/api/v1/health);
-		# overlay clients on wg0 are restricted to GET/HEAD /metrics and /api/v1/health by endpoint.
-		tcp dport 80 accept
+		# overlay clients on wg0 are restricted to management IPv4 (10.253.0.0/16) and
+		# GET/HEAD /metrics and /api/v1/health by endpoint.
+		iifname "eth0" tcp dport 80 accept
+		iifname "wg0" ip saddr 10.253.0.0/16 tcp dport 80 accept
 
 		# WireGuard overlay and ML-KEM-1024 PQ PSK daemon
 		udp dport 51820 accept
 		udp dport 51821 accept
 
-		# Avahi mDNS (rcn.local)
-		udp dport 5353 accept
+		# Avahi mDNS (rcn.local) on local LAN only
+		iifname "eth0" udp dport 5353 accept
 
 		# Local RCN authoritative/forwarding DNS
-		udp dport 53 accept
-		tcp dport 53 accept
+		iifname { "eth0", "wg0" } udp dport 53 accept
+		iifname { "eth0", "wg0" } tcp dport 53 accept
 	}
 
 	chain forward {
@@ -76,8 +80,9 @@ table inet filter {
 		ct state established,related accept
 		ct state invalid drop
 
-		# Permit 1:1 rcn_nat forwarding between WireGuard (wg0) and retro LAN (eth0)
-		iifname "wg0" oifname "eth0" accept
+		# Permit only DNAT-translated 1:1 rcn_nat forwarding from WireGuard (wg0) to retro LAN (eth0),
+		# blocking remote peers from routing directly to arbitrary private LAN hosts.
+		iifname "wg0" oifname "eth0" ct status dnat accept
 		iifname "eth0" oifname "wg0" accept
 	}
 
@@ -92,6 +97,9 @@ mkdir -p "${ROOTFS_PATH}/etc/conf.d"
 cat >"${ROOTFS_PATH}/etc/conf.d/endpoint" <<EOF
 # RCN Endpoint OpenRC configuration (/etc/conf.d/endpoint)
 #
+# Root-owned persistent state directory for endpoint.db and node keys:
+DATA_PATH="/data/rcn"
+
 # Coordination server gRPC address and pinned authority public key JSON:
 # COORD_ADDR="coord.retrocomp.network:443"
 # COORD_PUB_FILE="/etc/rcn/coord-v1.pub.json"
@@ -116,9 +124,9 @@ DNS_DOMAIN=""
 UPSTREAM_DNS=""
 
 # Optional TLS 1.3 / mTLS certificates and SNI override for coordination gRPC:
-# TLS_CA="/data/user/ca.pem"
-# TLS_CERT="/data/user/node.pem"
-# TLS_KEY="/data/user/node.key"
+# TLS_CA="/data/rcn/ca.pem"
+# TLS_CERT="/data/rcn/node.pem"
+# TLS_KEY="/data/rcn/node.key"
 # TLS_SERVER_NAME="coord.retrocomp.network"
 TLS_CA=""
 TLS_CERT=""
