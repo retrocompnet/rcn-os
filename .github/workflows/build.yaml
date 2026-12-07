@@ -3,30 +3,34 @@ name: 'build'
 on:
   push:
     tags:
-      - '*'
+      - 'v*'
   workflow_dispatch:
     inputs:
-      endpoint_url:
-        description: 'Optional URL to a pre-built linux/arm64 endpoint ELF binary'
-        required: false
-        default: ''
-      endpoint_sha256:
-        description: 'Optional expected SHA-256 hex digest of the downloaded endpoint binary'
-        required: false
-        default: ''
-      coord_pub_url:
-        description: 'Optional URL to a pinned coord-v1.pub.json authority key file'
+      monorepo_ref:
+        description: 'Optional retrocompnet/retrocompnet tag, branch, or SHA (defaults to matching tag on tag push, or main on workflow_dispatch)'
+        type: string
         required: false
         default: ''
       os_version:
-        description: 'Optional RCN OS version baked into /etc/rcn/version (defaults to tag or git describe)'
+        description: 'Optional explicit /etc/rcn/version override (defaults to tag or git describe)'
+        type: string
         required: false
         default: ''
-      allow_missing_endpoint:
-        description: 'Allow building an image without a staged endpoint binary'
-        type: boolean
+      coord_pub_url:
+        description: 'Optional URL to a pinned coord-v1.pub.json authority key file (falls back to vars.COORD_PUB_URL)'
+        type: string
         required: false
-        default: false
+        default: ''
+      endpoint_url:
+        description: 'Optional advanced override URL to a pre-built linux/arm64 endpoint binary (skips Bazel build)'
+        type: string
+        required: false
+        default: ''
+      endpoint_sha256:
+        description: 'Optional expected SHA-256 hex digest for endpoint_url'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -41,18 +45,165 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout
+      - name: Resolve monorepo ref
+        id: resolve
+        env:
+          INPUT_MONOREPO_REF: ${{ inputs.monorepo_ref }}
+          INPUT_ENDPOINT_URL: ${{ inputs.endpoint_url }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
+        run: |
+          if [ -n "${INPUT_ENDPOINT_URL}" ]; then
+            echo "endpoint_url override provided; skipping monorepo checkout and Bazel endpoint build."
+            {
+              echo "build_endpoint=false"
+              echo "monorepo_ref="
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [ "${IS_TAG}" = "1" ]; then
+            TAG="${REF_NAME}"
+            if ! git ls-remote --exit-code --tags \
+              https://github.com/retrocompnet/retrocompnet.git \
+              "refs/tags/${TAG}" >/dev/null; then
+              echo "ERROR: Matching tag '${TAG}' does not exist in https://github.com/retrocompnet/retrocompnet.git." >&2
+              echo "Tagged rcn-os releases require a matching tag in retrocompnet/retrocompnet so builds are 100% repeatable and never drift against main." >&2
+              echo "Push the matching tag to retrocompnet/retrocompnet first:" >&2
+              echo "  git tag -a ${TAG} -m \"Release ${TAG}\" && git push origin ${TAG}" >&2
+              exit 1
+            fi
+            MONOREPO_REF="refs/tags/${TAG}"
+          else
+            MONOREPO_REF="${INPUT_MONOREPO_REF:-main}"
+          fi
+
+          echo "Resolved retrocompnet/retrocompnet ref: ${MONOREPO_REF}"
+          {
+            echo "build_endpoint=true"
+            echo "monorepo_ref=${MONOREPO_REF}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Configure Git HTTPS rewrite for submodules
+        if: steps.resolve.outputs.build_endpoint == 'true'
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout retrocompnet monorepo
+        if: steps.resolve.outputs.build_endpoint == 'true'
         uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-      - name: Validate shell scripts
+          repository: retrocompnet/retrocompnet
+          ref: ${{ steps.resolve.outputs.monorepo_ref }}
+          path: monorepo
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Record monorepo provenance and prepare rcn-os overlay
+        id: monorepo_provenance
+        if: steps.resolve.outputs.build_endpoint == 'true'
+        env:
+          MONOREPO_REF: ${{ steps.resolve.outputs.monorepo_ref }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
         run: |
-          sh -n build_image.sh init.sh stages/60/*.sh stages/80/*.sh
+          MONOREPO_SHA="$(git -C monorepo rev-parse HEAD)"
+          ENDPOINT_SHA="$(git -C monorepo/endpoint rev-parse HEAD)"
+          LIBRCN_API_SHA="$(git -C monorepo/librcn-api rev-parse HEAD)"
+          PINNED_RCN_OS_SHA="$(git -C monorepo ls-tree HEAD rcn-os | awk '{print $3}')"
+
+          if [ "${IS_TAG}" = "1" ] && [ -n "${PINNED_RCN_OS_SHA}" ] && [ "${PINNED_RCN_OS_SHA}" != "${GITHUB_SHA}" ]; then
+            echo "::warning::retrocompnet (${MONOREPO_REF}) pins rcn-os at ${PINNED_RCN_OS_SHA}, while this tagged build is using rcn-os commit ${GITHUB_SHA}."
+          fi
+
+          {
+            echo "monorepo_sha=${MONOREPO_SHA}"
+            echo "endpoint_sha=${ENDPOINT_SHA}"
+            echo "librcn_api_sha=${LIBRCN_API_SHA}"
+            echo "pinned_rcn_os_sha=${PINNED_RCN_OS_SHA:-unknown}"
+          } >> "${GITHUB_OUTPUT}"
+
+          # Remove the submodule checkout so actions/checkout overlays the
+          # triggering rcn-os commit cleanly into monorepo/rcn-os.
+          rm -rf monorepo/rcn-os
+
+      - name: Checkout rcn-os
+        uses: actions/checkout@v6
+        with:
+          path: monorepo/rcn-os
+          fetch-depth: 0
+
+      - name: Record build provenance
+        id: provenance
+        env:
+          BUILD_ENDPOINT: ${{ steps.resolve.outputs.build_endpoint }}
+          MONOREPO_REF: ${{ steps.resolve.outputs.monorepo_ref }}
+          MONOREPO_SHA: ${{ steps.monorepo_provenance.outputs.monorepo_sha }}
+          ENDPOINT_SHA: ${{ steps.monorepo_provenance.outputs.endpoint_sha }}
+          LIBRCN_API_SHA: ${{ steps.monorepo_provenance.outputs.librcn_api_sha }}
+          PINNED_RCN_OS_SHA: ${{ steps.monorepo_provenance.outputs.pinned_rcn_os_sha }}
+        run: |
+          RCN_OS_SHA="$(git -C monorepo/rcn-os rev-parse HEAD)"
+          if [ "${BUILD_ENDPOINT}" != "true" ]; then
+            MONOREPO_REF="n/a (endpoint_url override)"
+            MONOREPO_SHA="n/a (endpoint_url override)"
+            ENDPOINT_SHA="n/a (endpoint_url override)"
+            LIBRCN_API_SHA="n/a (endpoint_url override)"
+            PINNED_RCN_OS_SHA="n/a (endpoint_url override)"
+          fi
+
+          echo "Provenance:"
+          echo "  retrocompnet (${MONOREPO_REF}): ${MONOREPO_SHA}"
+          echo "  endpoint: ${ENDPOINT_SHA}"
+          echo "  librcn-api: ${LIBRCN_API_SHA}"
+          echo "  rcn-os: ${RCN_OS_SHA} (monorepo pin: ${PINNED_RCN_OS_SHA})"
+
+          {
+            echo "monorepo_ref=${MONOREPO_REF}"
+            echo "monorepo_sha=${MONOREPO_SHA}"
+            echo "endpoint_sha=${ENDPOINT_SHA}"
+            echo "librcn_api_sha=${LIBRCN_API_SHA}"
+            echo "pinned_rcn_os_sha=${PINNED_RCN_OS_SHA}"
+            echo "rcn_os_sha=${RCN_OS_SHA}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Go
+        if: steps.resolve.outputs.build_endpoint == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Ensure bazelisk is available
+        if: steps.resolve.outputs.build_endpoint == 'true'
+        run: |
+          if command -v bazelisk >/dev/null 2>&1; then
+            echo "Using preinstalled bazelisk: $(command -v bazelisk)"
+          elif command -v bazel >/dev/null 2>&1; then
+            echo "Using preinstalled bazel: $(command -v bazel)"
+          else
+            mkdir -p "${HOME}/.local/bin"
+            curl -fsSL --retry 3 --retry-delay 2 \
+              -o "${HOME}/.local/bin/bazelisk" \
+              "https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64"
+            chmod 0755 "${HOME}/.local/bin/bazelisk"
+            echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          fi
+          if [ ! -f monorepo/.bazelversion ]; then
+            echo "USE_BAZEL_VERSION=9.3.3" >> "${GITHUB_ENV}"
+          fi
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
+
+      - name: Validate shell scripts
+        working-directory: monorepo/rcn-os
+        run: |
+          sh -n build_image.sh init.sh stages/60/*.sh stages/80/*.sh
+
       - name: Resolve OS version
+        working-directory: monorepo/rcn-os
         env:
           INPUT_OS_VERSION: ${{ inputs.os_version }}
           REF_NAME: ${{ github.ref_name }}
@@ -71,12 +222,19 @@ jobs:
             exit 1
           fi
           echo "RCN_OS_VERSION=${RCN_OS_VERSION}" | tee -a "${GITHUB_ENV}"
-      - name: Stage optional pre-built endpoint and authority key
+
+      - name: Stage optional authority key and endpoint override
+        working-directory: monorepo/rcn-os
         env:
-          ENDPOINT_URL: ${{ inputs.endpoint_url || vars.ENDPOINT_AARCH64_URL }}
-          ENDPOINT_SHA256: ${{ inputs.endpoint_sha256 || vars.ENDPOINT_AARCH64_SHA256 }}
           COORD_PUB_URL: ${{ inputs.coord_pub_url || vars.COORD_PUB_URL }}
+          ENDPOINT_URL: ${{ inputs.endpoint_url }}
+          ENDPOINT_SHA256: ${{ inputs.endpoint_sha256 }}
         run: |
+          if [ -n "${COORD_PUB_URL}" ]; then
+            curl -fsSL --retry 3 --retry-delay 2 -o coord-v1.pub.json "${COORD_PUB_URL}"
+            chmod 0644 coord-v1.pub.json
+            python3 -m json.tool coord-v1.pub.json >/dev/null
+          fi
           if [ -n "${ENDPOINT_URL}" ]; then
             curl -fsSL --retry 3 --retry-delay 2 -o endpoint "${ENDPOINT_URL}"
             chmod 0755 endpoint
@@ -85,42 +243,57 @@ jobs:
               printf '%s  endpoint\n' "${ENDPOINT_SHA256}" | sha256sum -c -
             fi
           fi
-          if [ -n "${COORD_PUB_URL}" ]; then
-            curl -fsSL --retry 3 --retry-delay 2 -o coord-v1.pub.json "${COORD_PUB_URL}"
-            chmod 0644 coord-v1.pub.json
-            python3 -m json.tool coord-v1.pub.json >/dev/null
-          fi
-      - name: Run build script
+
+      - name: Build RCN OS image
         id: build
+        working-directory: monorepo/rcn-os
         env:
           CONTAINER_RT: docker
-          ALLOW_MISSING_ENDPOINT: ${{ inputs.allow_missing_endpoint && '1' || '0' }}
+          RCN_OS_VERSION: ${{ env.RCN_OS_VERSION }}
+          SKIP_ENDPOINT_BUILD: ${{ steps.resolve.outputs.build_endpoint == 'true' && '0' || '1' }}
         run: |
           ./build_image.sh
-      - name: Check outputs and checksums
+
+      - name: Verify outputs, checksums, and OTA size limit
+        id: verify
+        working-directory: monorepo/rcn-os
         run: |
           ls -lh rcn_os.img.gz rcn_os.img.gz.sha256 rcn_os_update.img.gz rcn_os_update.img.gz.sha256
           sha256sum -c rcn_os.img.gz.sha256 rcn_os_update.img.gz.sha256
-          echo "Update artifact size (bytes): $(wc -c < rcn_os_update.img.gz)"
-          sha384sum rcn_os_update.img.gz
+          UPDATE_SIZE="$(wc -c < rcn_os_update.img.gz | tr -d '[:space:]')"
+          UPDATE_SHA384="$(sha384sum rcn_os_update.img.gz | awk '{print $1}')"
+          MAX_ARTIFACT_BYTES=268435456
+          echo "Update artifact size (bytes): ${UPDATE_SIZE} (limit: ${MAX_ARTIFACT_BYTES})"
+          echo "Update artifact SHA-384: ${UPDATE_SHA384}"
+          if [ "${UPDATE_SIZE}" -gt "${MAX_ARTIFACT_BYTES}" ]; then
+            echo "ERROR: rcn_os_update.img.gz (${UPDATE_SIZE} bytes) exceeds 256 MiB MaxArtifactBytes (${MAX_ARTIFACT_BYTES} bytes)." >&2
+            exit 1
+          fi
+          {
+            echo "update_size=${UPDATE_SIZE}"
+            echo "update_sha384=${UPDATE_SHA384}"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Upload full image
         uses: actions/upload-artifact@v6
         id: rcn_os
         with:
           name: rcn_os
           path: |
-            rcn_os.img.gz
-            rcn_os.img.gz.sha256
+            monorepo/rcn-os/rcn_os.img.gz
+            monorepo/rcn-os/rcn_os.img.gz.sha256
           if-no-files-found: error
-      - name: Upload update
+
+      - name: Upload update image
         uses: actions/upload-artifact@v6
         id: rcn_os_update
         with:
           name: rcn_os_update
           path: |
-            rcn_os_update.img.gz
-            rcn_os_update.img.gz.sha256
+            monorepo/rcn-os/rcn_os_update.img.gz
+            monorepo/rcn-os/rcn_os_update.img.gz.sha256
           if-no-files-found: error
+
       - name: Create draft release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
@@ -134,11 +307,27 @@ jobs:
             never see an unsigned release. The `CRYPTO_SUITE_VERSION_V1` authority private
             key remains offline and is never stored in GitHub Actions secrets.
 
+            ### Build Provenance
+            - `retrocompnet/retrocompnet` (`${{ steps.provenance.outputs.monorepo_ref }}`): `${{ steps.provenance.outputs.monorepo_sha }}`
+            - `retrocompnet/endpoint`: `${{ steps.provenance.outputs.endpoint_sha }}`
+            - `retrocompnet/librcn-api`: `${{ steps.provenance.outputs.librcn_api_sha }}`
+            - `retrocompnet/rcn-os`: `${{ steps.provenance.outputs.rcn_os_sha }}` (monorepo submodule pin: `${{ steps.provenance.outputs.pinned_rcn_os_sha }}`)
+
+            ### Update Artifact (`rcn_os_update.img.gz`)
+            - **Size:** `${{ steps.verify.outputs.update_size }}` bytes (limit: `268435456` bytes / 256 MiB)
+            - **SHA-384:** `${{ steps.verify.outputs.update_sha384 }}`
+
             ### Offline Signing & Publishing Checklist
-            1. Download `rcn_os_update.img.gz` and `rcn_os_update.img.gz.sha256` from this draft release and verify:
+            1. Download `rcn_os_update.img.gz` and `rcn_os_update.img.gz.sha256` from this draft release and verify checksums:
                ```sh
+               gh release download "${{ env.RCN_OS_VERSION }}" \
+                 --repo retrocompnet/rcn-os \
+                 -p 'rcn_os_update.img.gz' \
+                 -p 'rcn_os_update.img.gz.sha256'
                sha256sum -c rcn_os_update.img.gz.sha256
+               sha384sum rcn_os_update.img.gz
                ```
+               Confirm the `sha384sum` matches `${{ steps.verify.outputs.update_sha384 }}`.
             2. Sign the update image offline with `rcn-noc sign-ota`:
                ```sh
                rcn-noc sign-ota \
@@ -156,11 +345,11 @@ jobs:
                ```
             4. Attach `release-manifest.json` to this draft release and publish:
                ```sh
-               gh release upload "${{ env.RCN_OS_VERSION }}" release-manifest.json
-               gh release edit "${{ env.RCN_OS_VERSION }}" --draft=false
+               gh release upload "${{ env.RCN_OS_VERSION }}" release-manifest.json --repo retrocompnet/rcn-os
+               gh release edit "${{ env.RCN_OS_VERSION }}" --draft=false --repo retrocompnet/rcn-os
                ```
           files: |
-            rcn_os.img.gz
-            rcn_os.img.gz.sha256
-            rcn_os_update.img.gz
-            rcn_os_update.img.gz.sha256
+            monorepo/rcn-os/rcn_os.img.gz
+            monorepo/rcn-os/rcn_os.img.gz.sha256
+            monorepo/rcn-os/rcn_os_update.img.gz
+            monorepo/rcn-os/rcn_os_update.img.gz.sha256
