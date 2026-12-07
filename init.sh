@@ -53,6 +53,18 @@ fi
 if [ -n "${UBOOT_DAT:-}" ]; then
 	command_args="${command_args} --uboot-dat ${UBOOT_DAT}"
 fi
+if [ -n "${OTA_PUB_FILE:-}" ]; then
+	command_args="${command_args} --ota-pub-file ${OTA_PUB_FILE}"
+fi
+if [ -n "${OTA_OS_VERSION_FILE:-}" ]; then
+	command_args="${command_args} --ota-os-version-file ${OTA_OS_VERSION_FILE}"
+fi
+if [ "${OTA_AUTO_APPLY:-false}" = "true" ]; then
+	command_args="${command_args} --ota-auto-apply"
+fi
+if [ "${OTA_AUTO_REBOOT:-false}" = "true" ]; then
+	command_args="${command_args} --ota-auto-reboot"
+fi
 if [ -n "${EXTRA_ARGS:-}" ]; then
 	command_args="${command_args} ${EXTRA_ARGS}"
 fi

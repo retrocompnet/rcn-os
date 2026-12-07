@@ -67,11 +67,26 @@ elif [ "${ALLOW_MISSING_ENDPOINT:-0}" != "1" ]; then
 	exit 1
 fi
 
-echo "Building RCN OS image using ${RT} (${BUILDER_IMAGE:-ghcr.io/raspi-alpine/builder})..."
+if [ -z "${RCN_OS_VERSION:-}" ]; then
+	if command -v git >/dev/null 2>&1 && git -C "${SCRIPT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+		RCN_OS_VERSION="$(git -C "${SCRIPT_DIR}" describe --tags --always --dirty 2>/dev/null || true)"
+	fi
+fi
+if [ -z "${RCN_OS_VERSION:-}" ]; then
+	RCN_OS_VERSION="dev"
+fi
+if [ "$(printf '%s\n' "${RCN_OS_VERSION}" | wc -l)" -ne 1 ] || \
+	! printf '%s\n' "${RCN_OS_VERSION}" | LC_ALL=C grep -Eq '^[!-~]{1,128}$'; then
+	echo "ERROR: Invalid RCN_OS_VERSION '${RCN_OS_VERSION}': must be 1-128 printable non-space ASCII characters on a single line." >&2
+	exit 1
+fi
+
+echo "Building RCN OS ${RCN_OS_VERSION} image using ${RT} (${BUILDER_IMAGE:-ghcr.io/raspi-alpine/builder})..."
 exec "${RT}" run \
 	--rm \
 	--env-file "${SCRIPT_DIR}/rcn_os.env" \
 	-e "ALLOW_MISSING_ENDPOINT=${ALLOW_MISSING_ENDPOINT:-0}" \
+	-e "RCN_OS_VERSION=${RCN_OS_VERSION}" \
 	-v "${SCRIPT_DIR}:/input" \
 	-v "${SCRIPT_DIR}:/output" \
 	"${BUILDER_IMAGE:-ghcr.io/raspi-alpine/builder}"

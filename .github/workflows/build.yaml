@@ -10,8 +10,16 @@ on:
         description: 'Optional URL to a pre-built linux/arm64 endpoint ELF binary'
         required: false
         default: ''
+      endpoint_sha256:
+        description: 'Optional expected SHA-256 hex digest of the downloaded endpoint binary'
+        required: false
+        default: ''
       coord_pub_url:
         description: 'Optional URL to a pinned coord-v1.pub.json authority key file'
+        required: false
+        default: ''
+      os_version:
+        description: 'Optional RCN OS version baked into /etc/rcn/version (defaults to tag or git describe)'
         required: false
         default: ''
       allow_missing_endpoint:
@@ -20,6 +28,13 @@ on:
         required: false
         default: false
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,27 +42,53 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Validate shell scripts
         run: |
-          sh -n build_image.sh init.sh stages/60/*.sh
+          sh -n build_image.sh init.sh stages/60/*.sh stages/80/*.sh
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
+      - name: Resolve OS version
+        env:
+          INPUT_OS_VERSION: ${{ inputs.os_version }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
+        run: |
+          if [ -n "${INPUT_OS_VERSION}" ]; then
+            RCN_OS_VERSION="${INPUT_OS_VERSION}"
+          elif [ "${IS_TAG}" = "1" ]; then
+            RCN_OS_VERSION="${REF_NAME}"
+          else
+            RCN_OS_VERSION="$(git describe --tags --always --dirty)"
+          fi
+          if [ "$(printf '%s\n' "${RCN_OS_VERSION}" | wc -l)" -ne 1 ] || \
+             ! printf '%s\n' "${RCN_OS_VERSION}" | LC_ALL=C grep -Eq '^[!-~]{1,128}$'; then
+            echo "ERROR: Invalid RCN_OS_VERSION '${RCN_OS_VERSION}'" >&2
+            exit 1
+          fi
+          echo "RCN_OS_VERSION=${RCN_OS_VERSION}" | tee -a "${GITHUB_ENV}"
       - name: Stage optional pre-built endpoint and authority key
         env:
           ENDPOINT_URL: ${{ inputs.endpoint_url || vars.ENDPOINT_AARCH64_URL }}
+          ENDPOINT_SHA256: ${{ inputs.endpoint_sha256 || vars.ENDPOINT_AARCH64_SHA256 }}
           COORD_PUB_URL: ${{ inputs.coord_pub_url || vars.COORD_PUB_URL }}
         run: |
           if [ -n "${ENDPOINT_URL}" ]; then
-            curl -fsSL -o endpoint "${ENDPOINT_URL}"
+            curl -fsSL --retry 3 --retry-delay 2 -o endpoint "${ENDPOINT_URL}"
             chmod 0755 endpoint
             file endpoint
+            if [ -n "${ENDPOINT_SHA256}" ]; then
+              printf '%s  endpoint\n' "${ENDPOINT_SHA256}" | sha256sum -c -
+            fi
           fi
           if [ -n "${COORD_PUB_URL}" ]; then
-            curl -fsSL -o coord-v1.pub.json "${COORD_PUB_URL}"
+            curl -fsSL --retry 3 --retry-delay 2 -o coord-v1.pub.json "${COORD_PUB_URL}"
             chmod 0644 coord-v1.pub.json
+            python3 -m json.tool coord-v1.pub.json >/dev/null
           fi
       - name: Run build script
         id: build
@@ -60,6 +101,8 @@ jobs:
         run: |
           ls -lh rcn_os.img.gz rcn_os.img.gz.sha256 rcn_os_update.img.gz rcn_os_update.img.gz.sha256
           sha256sum -c rcn_os.img.gz.sha256 rcn_os_update.img.gz.sha256
+          echo "Update artifact size (bytes): $(wc -c < rcn_os_update.img.gz)"
+          sha384sum rcn_os_update.img.gz
       - name: Upload full image
         uses: actions/upload-artifact@v6
         id: rcn_os
@@ -78,10 +121,44 @@ jobs:
             rcn_os_update.img.gz
             rcn_os_update.img.gz.sha256
           if-no-files-found: error
-      - name: Release
+      - name: Create draft release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          draft: true
+          fail_on_unmatched_files: true
+          body: |
+            ## RCN OS `${{ env.RCN_OS_VERSION }}` (Draft — Pending Offline OTA Signature)
+
+            This release is created as a **draft** so endpoints polling `/releases/latest`
+            never see an unsigned release. The `CRYPTO_SUITE_VERSION_V1` authority private
+            key remains offline and is never stored in GitHub Actions secrets.
+
+            ### Offline Signing & Publishing Checklist
+            1. Download `rcn_os_update.img.gz` and `rcn_os_update.img.gz.sha256` from this draft release and verify:
+               ```sh
+               sha256sum -c rcn_os_update.img.gz.sha256
+               ```
+            2. Sign the update image offline with `rcn-noc sign-ota`:
+               ```sh
+               rcn-noc sign-ota \
+                 --key-file /path/to/offline/coord-v1.key \
+                 --version "${{ env.RCN_OS_VERSION }}" \
+                 --artifact rcn_os_update.img.gz \
+                 --out release-manifest.json
+               ```
+            3. Verify the generated manifest against the pinned public key:
+               ```sh
+               rcn-noc verify-ota \
+                 --pub-file /path/to/coord-v1.pub.json \
+                 --manifest release-manifest.json \
+                 --artifact rcn_os_update.img.gz
+               ```
+            4. Attach `release-manifest.json` to this draft release and publish:
+               ```sh
+               gh release upload "${{ env.RCN_OS_VERSION }}" release-manifest.json
+               gh release edit "${{ env.RCN_OS_VERSION }}" --draft=false
+               ```
           files: |
             rcn_os.img.gz
             rcn_os.img.gz.sha256

@@ -17,9 +17,13 @@ else
 	exit 1
 fi
 
+mkdir -p "${ROOTFS_PATH}/etc/rcn"
+OS_VERSION="${RCN_OS_VERSION:-dev}"
+printf '%s\n' "${OS_VERSION}" >"${ROOTFS_PATH}/etc/rcn/version"
+chmod 0644 "${ROOTFS_PATH}/etc/rcn/version"
+
 COORD_PUB_DEFAULT=""
 if [ -f "${INPUT_DIR}/coord-v1.pub.json" ]; then
-	mkdir -p "${ROOTFS_PATH}/etc/rcn"
 	cp "${INPUT_DIR}/coord-v1.pub.json" "${ROOTFS_PATH}/etc/rcn/coord-v1.pub.json"
 	chmod 0644 "${ROOTFS_PATH}/etc/rcn/coord-v1.pub.json"
 	COORD_PUB_DEFAULT="/etc/rcn/coord-v1.pub.json"
@@ -124,6 +128,17 @@ TLS_SERVER_NAME=""
 # endpoint daemon finishes startup checks and binds its HTTP listener:
 CONFIRM_BOOT="true"
 UBOOT_DAT="/uboot/uboot.dat"
+
+# Optional signed A/B OTA update overrides (defaults in endpoint:
+# --ota-os-version-file=/etc/rcn/version, --ota-pub-file=COORD_PUB_FILE):
+# OTA_PUB_FILE="/etc/rcn/coord-v1.pub.json"
+# OTA_OS_VERSION_FILE="/etc/rcn/version"
+# OTA_AUTO_APPLY="false"
+# OTA_AUTO_REBOOT="false"
+OTA_PUB_FILE=""
+OTA_OS_VERSION_FILE=""
+OTA_AUTO_APPLY="false"
+OTA_AUTO_REBOOT="false"
 
 # Additional command-line flags passed verbatim to /usr/bin/endpoint:
 EXTRA_ARGS=""

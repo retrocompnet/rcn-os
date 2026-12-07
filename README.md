@@ -33,6 +33,10 @@ cd rcn-os
 
 ### Optional Build Inputs & Overrides
 
+- **OS version metadata**: `build_image.sh` bakes `RCN_OS_VERSION` into
+  `/etc/rcn/version` inside the immutable rootfs (defaulting to
+  `git describe --tags --always --dirty`, or `dev` outside Git) so the
+  `endpoint` OTA updater knows the installed RCN OS version.
 - **Pinned coordination authority key**: place `coord-v1.pub.json` in
   `rcn-os/` before running `./build_image.sh` to bake it into the
   immutable rootfs at `/etc/rcn/coord-v1.pub.json` and wire
@@ -61,21 +65,70 @@ The image build runs the scripts in `stages/60/` in order:
   `net.ipv4.ip_forward = 1` in `/etc/sysctl.d/99-rcn-forward.conf`.
 - `50-endpoint.sh`: installs `nftables`, ships the RCN `/etc/nftables.nft`
   firewall policy (allowing HTTP `:80`, WireGuard `:51820`, PQ PSK `:51821`,
-  mDNS `:5353`, DNS `:53`, and `wg0 <-> eth0` forwarding), installs
-  `/usr/bin/endpoint`, optional `/etc/rcn/coord-v1.pub.json`,
-  `/etc/init.d/endpoint`, and `/etc/conf.d/endpoint`, and enables both
-  `nftables` and `endpoint` OpenRC services.
+  mDNS `:5353`, DNS `:53`, and `wg0 <-> eth0` forwarding), bakes
+  `/etc/rcn/version`, installs `/usr/bin/endpoint`, optional
+  `/etc/rcn/coord-v1.pub.json`, `/etc/init.d/endpoint`, and
+  `/etc/conf.d/endpoint`, and enables both `nftables` and `endpoint` OpenRC
+  services.
 - `60-tmpfs-logs.sh`: mounts `/var/log` on a 32 MiB `tmpfs` in `/etc/fstab`
   to avoid SD card wear on the immutable rootfs.
 - `90-dropbear.sh` / `99-clean.sh`: removes `dropbear` and cleans the APK
   package cache.
 
-## Releases
+## Releases & Signed A/B OTA Updates
 
-Builds are made using a Github actions script to generate the OS image
-automatically when a change is pushed. Official releases will then be
-made manually through the normal Github method of attaching artifacts
-built for a specific tag.
+See [OPERATIONS_MANUAL.md — Section 8.5](../docs/OPERATIONS_MANUAL.md#85-cutting-signing-and-publishing-an-rcn-os-release) for the full NOC release runbook.
+
+### 1. CI Draft Release (`.github/workflows/build.yaml`)
+
+Pushing a Git tag (`vX.Y.Z`) or triggering `workflow_dispatch` runs `.github/workflows/build.yaml`:
+
+- Sets up `arm64` QEMU emulation (`docker/setup-qemu-action@v4`), downloads `ENDPOINT_AARCH64_URL` (with optional `ENDPOINT_AARCH64_SHA256` verification) and optional `COORD_PUB_URL`, and executes `./build_image.sh` with `RCN_OS_VERSION` set to the release tag.
+- Verifies `.sha256` checksums, logs the artifact byte size and `sha384sum rcn_os_update.img.gz`, and creates a **draft** GitHub Release (`draft: true`) with four files:
+  - `rcn_os.img.gz` and `rcn_os.img.gz.sha256` (full SD card image)
+  - `rcn_os_update.img.gz` and `rcn_os_update.img.gz.sha256` (A/B rootfs update image; must stay within `256 MiB` compressed / `512 MiB` decompressed)
+- Because the release starts as a draft, endpoints polling `/releases/latest` never see an unsigned release. The `CRYPTO_SUITE_VERSION_V1` authority private key stays offline and is never stored in GitHub Actions secrets.
+
+### 2. Offline Signing, Verification & Publishing
+
+Download `rcn_os_update.img.gz` and `rcn_os_update.img.gz.sha256` from the draft release (or use a local `./build_image.sh` output) onto an air-gapped signing workstation:
+
+```sh
+# 1. Verify SHA-256 and cross-check SHA-384 against the CI build log:
+sha256sum -c rcn_os_update.img.gz.sha256
+sha384sum rcn_os_update.img.gz
+
+# 2. Sign offline with the CRYPTO_SUITE_VERSION_V1 authority private key:
+rcn-noc sign-ota \
+  --key-file /secure/offline/coord-v1.key \
+  --version v0.1.0 \
+  --artifact rcn_os_update.img.gz \
+  --out release-manifest.json
+
+# 3. Verify locally against the pinned public key bundle:
+rcn-noc verify-ota \
+  --pub-file coord-v1.pub.json \
+  --manifest release-manifest.json \
+  --artifact rcn_os_update.img.gz
+
+# 4. Attach release-manifest.json to the draft release and publish atomically:
+gh release upload v0.1.0 release-manifest.json --repo retrocompnet/rcn-os
+gh release edit v0.1.0 --draft=false --repo retrocompnet/rcn-os
+```
+
+### 3. Endpoint Signed A/B OTA Behavior & Configuration
+
+When a `CRYPTO_SUITE_VERSION_V1` public key is configured (`--ota-pub-file`, falling back to `--coord-pub-file`), `/usr/bin/endpoint` polls `--update-url` (default `https://api.github.com/repos/retrocompnet/rcn-os/releases/latest`) every `--ota-check-interval` (default `1h`):
+
+- Downloads and parses `release-manifest.json` first (`<= 64 KiB`) and verifies **both** ECDSA-P384 and ML-DSA-65 signatures over domain `"rcn-ota-v1"` before downloading the update image.
+- Compares `manifest.version` against `/etc/rcn/version` (`--ota-os-version-file`) to skip already-installed versions.
+- Selects the exact asset matching `manifest.artifact_name` (`--ota-artifact-name`, default `rcn_os_update.img.gz`), enforcing the `256 MiB` (`MaxArtifactBytes`) cap, exact `size_bytes`, and SHA-384 digest.
+- In `/etc/conf.d/endpoint`:
+  - `OTA_PUB_FILE` (`--ota-pub-file`): optional override for the OTA verification key (defaults to `COORD_PUB_FILE`).
+  - `OTA_OS_VERSION_FILE` (`--ota-os-version-file`): path to the running OS version file (defaults to `/etc/rcn/version`).
+  - `OTA_AUTO_APPLY="true"` (`--ota-auto-apply`, default `"false"`): streams the verified decompressed ext4 rootfs (`<= 512 MiB`, `DefaultMaxRootfsBytes`) to the inactive A/B partition (`/dev/mmcblk0p2` or `/dev/mmcblk0p3`), performs full read-back SHA-384 verification, and atomically flips `/uboot/uboot.dat` (`BootCounter=0`, `ActiveSlot=<inactive>`). When `"false"`, verified artifacts are only staged at `/data/user/ota-staging/endpoint.staged`.
+  - `OTA_AUTO_REBOOT="true"` (`--ota-auto-reboot`, default `"false"`): triggers `/sbin/reboot` after `--ota-auto-apply` succeeds.
+  - `CONFIRM_BOOT="true"` (`--confirm-boot`) + `UBOOT_DAT="/uboot/uboot.dat"` (`--uboot-dat`): after reboot (where U-Boot increments `BootCounter` from `0` to `1`), `endpoint` resets `BootCounter` (`1` to `0`) once startup checks and HTTP bind succeed. If boot fails twice (`BootCounter >= 2`), U-Boot automatically rolls back to the previous rootfs slot.
 
 ## Age Verification and California Law
 
