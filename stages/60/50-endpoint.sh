@@ -101,14 +101,14 @@ cat >"${ROOTFS_PATH}/etc/conf.d/endpoint" <<EOF
 DATA_PATH="/data/rcn"
 
 # Coordination server gRPC address and pinned authority public key JSON:
-# COORD_ADDR="coord.retrocomp.network:443"
+# COORD_ADDR="coord.retrocomp.network:9443"
 # COORD_PUB_FILE="/etc/rcn/coord-v1.pub.json"
 COORD_ADDR=""
 COORD_PUB_FILE="${COORD_PUB_DEFAULT}"
 
 # Optional STUN and blind relay UDP servers for NAT traversal:
-# STUN_ADDR="stun.retrocomp.network:3478"
-# RELAY_ADDR="relay.retrocomp.network:51822"
+# STUN_ADDR="coord.retrocomp.network:3478"
+# RELAY_ADDR="us-west.relay.retrocomp.network:51820"
 STUN_ADDR=""
 RELAY_ADDR=""
 
@@ -124,8 +124,8 @@ DNS_DOMAIN=""
 UPSTREAM_DNS=""
 
 # Optional TLS 1.3 / mTLS certificates and SNI override for coordination gRPC:
-# TLS_CA="/data/rcn/ca.pem"
-# TLS_CERT="/data/rcn/node.pem"
+# TLS_CA="/etc/rcn/tls/ca.crt"
+# TLS_CERT="/data/rcn/node.crt"
 # TLS_KEY="/data/rcn/node.key"
 # TLS_SERVER_NAME="coord.retrocomp.network"
 TLS_CA=""
